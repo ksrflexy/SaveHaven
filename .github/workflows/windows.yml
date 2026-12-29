@@ -1,0 +1,56 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify archive and test packaged and rebuilt binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = 'SaveHaven'
+          $zip = "$app-win-x64.zip"
+          $hash, $file = (Get-Content SHA256SUMS.txt -First 1) -split '  ', 2
+          if ($file -ne $zip -or (Get-FileHash $zip).Hash -ne $hash) { throw "Download checksum mismatch" }
+          Expand-Archive -LiteralPath $zip -DestinationPath unpacked
+          dotnet build "$app.csproj" -c Release
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+          foreach ($exe in @("unpacked/$app.exe","bin/Release/net48/$app.exe")) {
+            $p = Start-Process -FilePath (Resolve-Path $exe).Path -ArgumentList '--test' -PassThru
+            if (!$p.WaitForExit(45000)) { $p.Kill(); throw "Timeout in $exe" }
+            if ($p.ExitCode -ne 0) { throw "Test failed in $exe" }
+            Write-Host "Passed $exe"
+          }
+
+  preview:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == 'c74f2c8ee751b0be9c908750fa0d01b84a167861'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish the tested v0.1.0 preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create v0.1.0 'SaveHaven-win-x64.zip' SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title 'SaveHaven 0.1.0 · Windows x64' \
+            --prerelease --notes-file CHANGELOG.md
+          gh release view v0.1.0 --json url,assets
